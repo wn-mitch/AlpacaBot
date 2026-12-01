@@ -265,6 +265,43 @@ export function pairingsMessages(
   return chunkMessage(header, lines);
 }
 
+export interface EventMember {
+  name: string;
+  faction: string | null;
+  record: string | null;
+  placing: number | null;
+}
+
+// Before round 1: who's registered. After: members' records and, when BCP shows them, placings.
+export function eventStatusMessage(
+  event: Pick<BcpEvent, "id" | "name" | "eventDate" | "currentRound" | "rounds" | "ended">,
+  fieldSize: number,
+  members: readonly EventMember[],
+): string {
+  const link = `[BCP](<${bcpEventUrl(event.id)}>)`;
+  const faction = (row: EventMember) => discordText(row.faction ?? "faction unknown");
+  if (event.currentRound < 1 && !event.ended) {
+    const when = `<t:${Math.floor(Date.parse(event.eventDate) / 1000)}:F>`;
+    const header = `**${discordText(event.name)}** · starts ${when} · ${fieldSize} registered · ${link}`;
+    if (members.length === 0) return `${header}\nNo claimed SCD members registered yet.`;
+    const lines = [...members].sort((a, b) => a.name.localeCompare(b.name)).map((row) => `- ${discordText(row.name)} · ${faction(row)}`);
+    return chunkMessage(`${header}\nSCD members:`, lines)[0];
+  }
+  const stage = event.ended ? "Final" : `Round ${event.currentRound} of ${event.rounds}`;
+  const header = `**${discordText(event.name)}** · ${stage} · ${fieldSize} players · ${link}`;
+  if (members.length === 0) return `${header}\nNo claimed SCD members are playing.`;
+  const wins = (row: EventMember) => Number(row.record?.split("-")[0] ?? 0);
+  const sorted = [...members].sort(
+    (a, b) => (a.placing ?? Infinity) - (b.placing ?? Infinity) || wins(b) - wins(a) || a.name.localeCompare(b.name),
+  );
+  const lines = sorted.map((row) => {
+    const place = row.placing ? ` · ${row.placing}/${fieldSize}` : "";
+    return `- **${discordText(row.name)}** · ${row.record ?? "0-0-0"} · ${faction(row)}${place}`;
+  });
+  const note = sorted.some((row) => row.placing) ? "Records are W-L-D from finished games." : "Records are W-L-D from finished games; BCP isn't showing placings.";
+  return chunkMessage(`${header}\n${note}`, lines)[0];
+}
+
 export interface ResultRow {
   bcpUserId: string;
   name: string;

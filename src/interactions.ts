@@ -1,6 +1,6 @@
 import { bcpEventIds, bcpEventUrl, circuitHeader, circuitSeason, countedEvents, discordText, fetchArmyList, fetchEvent, listSections } from "./bcp";
 import { bcpAccessToken } from "./bcp-auth";
-import { circuitStandings, factionStandings, trackEvent } from "./bcp-bot";
+import { circuitStandings, eventStatus, factionStandings, trackEvent } from "./bcp-bot";
 import { circuitPng, factionLeaderCount, factionsPng } from "./circuit-image";
 import { commands } from "./commands";
 import type { Env } from "./events";
@@ -96,6 +96,32 @@ async function factionAutocomplete(env: Env, sub: Option): Promise<Response> {
     .bind(`%${query.replace(/[\\%_]/g, "\\$&")}%`)
     .all<{ faction: string }>();
   return Response.json({ type: 8, data: { choices: results.map((row) => ({ name: row.faction.slice(0, 100), value: row.faction })) } });
+}
+
+async function eventAutocomplete(env: Env, sub: Option): Promise<Response> {
+  const query = String(option(sub.options, "event")?.value ?? "").trim();
+  // Events nearest today first, so this weekend's event leads the list.
+  const { results } = await env.DB.prepare(
+    `SELECT bcp_id, name, starts_at FROM bcp_events WHERE name LIKE ?1 ESCAPE '\\'
+     ORDER BY abs(julianday(starts_at) - julianday('now')) LIMIT 25`,
+  )
+    .bind(`%${query.replace(/[\\%_]/g, "\\$&")}%`)
+    .all<{ bcp_id: string; name: string; starts_at: string }>();
+  const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
+  return Response.json({
+    type: 8,
+    data: { choices: results.map((row) => ({ name: `${row.name.slice(0, 85)} · ${day(row.starts_at)}`, value: row.bcp_id })) },
+  });
+}
+
+async function event(env: Env, interaction: Interaction, sub: Option, ctx: ExecutionContext): Promise<Response> {
+  const eventId = String(option(sub.options, "event")?.value ?? "");
+  ctx.waitUntil(
+    eventStatus(env, fetch, eventId)
+      .catch((error) => `Couldn't read that event from BCP: ${String(error).slice(0, 200)}`)
+      .then((content) => followUp(interaction, content)),
+  );
+  return Response.json({ type: 5 });
 }
 
 interface ListRow {
@@ -337,7 +363,7 @@ async function factions(env: Env, interaction: Interaction, sub: Option, ctx: Ex
 
 // Commands anyone can run before claiming, and commands that post publicly.
 const claimFree = new Set(["claim", "unclaim", "help"]);
-const publicCommands = new Set(["events", "list", "circuit", "factions"]);
+const publicCommands = new Set(["events", "list", "circuit", "factions", "event"]);
 
 export async function handleInteraction(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const body = await request.text();
@@ -351,6 +377,7 @@ export async function handleInteraction(request: Request, env: Env, ctx: Executi
   if (interaction.type === 4 && sub.name === "claim") return autocomplete(env, sub);
   if (interaction.type === 4 && sub.name === "list") return listAutocomplete(env, sub);
   if (interaction.type === 4 && sub.name === "faction") return factionAutocomplete(env, sub);
+  if (interaction.type === 4 && sub.name === "event") return eventAutocomplete(env, sub);
   if (interaction.type !== 2) return new Response(null, { status: 400 });
   if (!claimFree.has(sub.name)) {
     const claimed = await env.DB.prepare("SELECT 1 FROM bcp_claims WHERE discord_user_id = ?").bind(userId(interaction)).first();
@@ -363,6 +390,7 @@ export async function handleInteraction(request: Request, env: Env, ctx: Executi
     case "claim": return claim(env, interaction, sub);
     case "unclaim": return unclaim(env, interaction, sub);
     case "events": return events(env);
+    case "event": return event(env, interaction, sub, ctx);
     case "track": return track(env, interaction, sub, ctx);
     case "circuit": return circuit(env, interaction, sub, ctx);
     case "list": return list(env, interaction, sub, ctx);

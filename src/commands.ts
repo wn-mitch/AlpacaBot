@@ -29,6 +29,10 @@ export const commands = [
         type: 1, name: "factions", description: "Top 3 SCD players of every faction this season",
         options: [{ type: 3, name: "season", description: "Season, such as 2026-27" }],
       },
+      {
+        type: 1, name: "event", description: "A tracked event's SCD registrants, or live standings once it starts",
+        options: [{ type: 3, name: "event", description: "Event", required: true, autocomplete: true }],
+      },
       { type: 1, name: "events", description: "Upcoming SCD calendar events and who's signed up" },
       {
         type: 1, name: "track", description: "Track a BCP event that isn't on the calendar (mods)",

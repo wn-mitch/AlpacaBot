@@ -4,6 +4,7 @@ import {
   circuitPoints,
   circuitSeason,
   countedEvents,
+  eventStatusMessage,
   fetchEntrants,
   fetchEvent,
   fetchRound,
@@ -205,6 +206,24 @@ export async function factionStandings(env: Env, season: string): Promise<[strin
         .map(({ games, ...standing }) => ({ ...standing, points: Math.round(standing.points * 10) / 10, record: games.join("-") }))
         .sort((left, right) => right.points - left.points || left.name.localeCompare(right.name)),
     ]);
+}
+
+// Live from BCP, so it is current between cron polls.
+export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: string): Promise<string> {
+  const event = await fetchEvent(fetcher, eventId);
+  const started = event.ended || event.currentRound >= 1;
+  const showPlacings = started && !event.hidePlacings;
+  const [entrants, members] = await Promise.all([fetchEntrants(fetcher, eventId, showPlacings), claimedIds(env)]);
+  const records = started ? recordsFrom(await roundsThrough(fetcher, eventId, event.currentRound)) : new Map();
+  const rows = entrants
+    .filter((entrant) => members.has(entrant.userId))
+    .map((entrant) => ({
+      name: entrant.name,
+      faction: entrant.faction,
+      record: records.get(entrant.userId)?.join("-") ?? null,
+      placing: showPlacings ? entrant.placing : null,
+    }));
+  return eventStatusMessage(event, entrants.length, rows);
 }
 
 async function finalize(env: Env, fetcher: typeof fetch, event: BcpEvent): Promise<void> {

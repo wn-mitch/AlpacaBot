@@ -465,6 +465,52 @@ describe("/bcp interactions", () => {
     expect(await env.DB.prepare("SELECT season FROM bcp_circuit_images").all()).toMatchObject({ results: [{ season: "2026-27:factions" }] });
   });
 
+  it("shows an event's SCD registrants before it starts and live standings after", async () => {
+    const { keys, interactionEnv } = await setup();
+    await seedClaim("discord-ken", "ken", "Ken Edwards");
+    await seedClaim("discord-max", "max", "Max Berlove");
+    const command = {
+      type: 2, token: "t", application_id: "app", channel_id: "event-discussion", member: { user: { id: "discord-ken" }, permissions: "0" },
+      data: { name: "bcp", options: [{ name: "event", options: [{ name: "event", value: "EVT1" }] }] },
+    };
+    const run = async (state: { currentRound: number; ended: boolean }) => {
+      const server = bcpServer(state);
+      vi.stubGlobal("fetch", server.fetcher);
+      const response = await send(keys, interactionEnv, command);
+      vi.unstubAllGlobals();
+      expect(await response.json()).toEqual({ type: 5 });
+      return server.posts.at(-1)!.body.content;
+    };
+
+    const before = await run({ currentRound: 0, ended: false });
+    expect(before).toContain("· 4 registered ·");
+    // Claimed members only, alphabetical; unclaimed entrants are left out.
+    expect(before).toContain("SCD members:\n\n- Ken Edwards · Death Guard\n- Max Berlove · Necrons");
+    expect(before).not.toContain("Jack");
+
+    const during = await run({ currentRound: 2, ended: false });
+    expect(during).toContain("· Round 2 of 3 · 4 players ·");
+    expect(during).toContain("- **Ken Edwards** · 1-0-0 · Death Guard · 2/4");
+    // Sorted by BCP placing: Max (1st) before Ken (2nd).
+    expect(during.indexOf("Max Berlove")).toBeLessThan(during.indexOf("Ken Edwards"));
+  });
+
+  it("autocompletes events nearest today first", async () => {
+    const { keys, interactionEnv } = await setup();
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE bcp_events SET starts_at = ? WHERE bcp_id = 'EVT1'").bind(day(-400)),
+      env.DB.prepare("INSERT INTO bcp_events (bcp_id, name, starts_at) VALUES ('far', 'Far GT', ?), ('near', 'Near RTT', ?), ('past', 'Past GT', ?)")
+        .bind(day(60), day(2), day(-10)),
+    ]);
+    const response = await send(keys, interactionEnv, {
+      type: 4, token: "t", application_id: "app", member: { user: { id: "discord-ken" }, permissions: "0" },
+      data: { name: "bcp", options: [{ name: "event", options: [{ name: "event", value: "", focused: true }] }] },
+    });
+    const { data } = await response.json<{ data: { choices: { value: string }[] } }>();
+    expect(data.choices.map((choice) => choice.value).slice(0, 3)).toEqual(["near", "past", "far"]);
+  });
+
   it("lists every /bcp command privately", async () => {
     const { keys, interactionEnv } = await setup();
     const response = await send(keys, interactionEnv, {
