@@ -220,6 +220,7 @@ export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: stri
     .map((entrant) => ({
       name: entrant.name,
       faction: entrant.faction,
+      detachment: entrant.detachment,
       record: records.get(entrant.userId)?.join("-") ?? null,
       placing: showPlacings ? entrant.placing : null,
     }));

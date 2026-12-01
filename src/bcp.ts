@@ -25,6 +25,8 @@ export interface BcpEntrant {
   userId: string;
   name: string;
   faction: string | null;
+  // BCP's "subfaction", which holds the 40k detachment.
+  detachment: string | null;
   placing: number | null;
   listId: string | null;
 }
@@ -54,6 +56,7 @@ interface RawPlayer {
   listId?: string | null;
   user?: RawUser;
   faction?: string | { name?: string } | null;
+  subFaction?: string | { name?: string } | null;
   placing?: number | null;
 }
 
@@ -111,6 +114,7 @@ export async function fetchEntrants(
       userId: player.userId ?? player.user?.id ?? "",
       name: fullName(player.user),
       faction: factionName(player.faction),
+      detachment: factionName(player.subFaction),
       placing: typeof player.placing === "number" ? player.placing : null,
       listId: player.listId || null,
     }))
@@ -268,6 +272,7 @@ export function pairingsMessages(
 export interface EventMember {
   name: string;
   faction: string | null;
+  detachment: string | null;
   record: string | null;
   placing: number | null;
 }
@@ -279,7 +284,8 @@ export function eventStatusMessage(
   members: readonly EventMember[],
 ): string {
   const link = `[BCP](<${bcpEventUrl(event.id)}>)`;
-  const faction = (row: EventMember) => discordText(row.faction ?? "faction unknown");
+  const faction = (row: EventMember) =>
+    discordText(row.detachment ? `${row.faction ?? "faction unknown"} (${row.detachment})` : row.faction ?? "faction unknown");
   if (event.currentRound < 1 && !event.ended) {
     const when = `<t:${Math.floor(Date.parse(event.eventDate) / 1000)}:F>`;
     const header = `**${discordText(event.name)}** · starts ${when} · ${fieldSize} registered · ${link}`;

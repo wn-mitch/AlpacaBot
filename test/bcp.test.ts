@@ -55,6 +55,7 @@ function bcpServer(state: { currentRound: number; ended: boolean; round2Publishe
           userId: p.user.id,
           user: p.user,
           faction: { name: p.faction },
+          subFaction: p === ken ? { name: "Virulent Vectorium" } : null,
           placing: placed ? [2, 3, 1, 4][index] : null,
         })),
       });
@@ -485,12 +486,12 @@ describe("/bcp interactions", () => {
     const before = await run({ currentRound: 0, ended: false });
     expect(before).toContain("· 4 registered ·");
     // Claimed members only, alphabetical; unclaimed entrants are left out.
-    expect(before).toContain("SCD members:\n\n- Ken Edwards · Death Guard\n- Max Berlove · Necrons");
+    expect(before).toContain("SCD members:\n\n- Ken Edwards · Death Guard (Virulent Vectorium)\n- Max Berlove · Necrons");
     expect(before).not.toContain("Jack");
 
     const during = await run({ currentRound: 2, ended: false });
     expect(during).toContain("· Round 2 of 3 · 4 players ·");
-    expect(during).toContain("- **Ken Edwards** · 1-0-0 · Death Guard · 2/4");
+    expect(during).toContain("- **Ken Edwards** · 1-0-0 · Death Guard (Virulent Vectorium) · 2/4");
     // Sorted by BCP placing: Max (1st) before Ken (2nd).
     expect(during.indexOf("Max Berlove")).toBeLessThan(during.indexOf("Ken Edwards"));
   });
