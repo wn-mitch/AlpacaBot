@@ -1,6 +1,6 @@
 import { bcpEventIds, bcpEventUrl, circuitHeader, circuitSeason, countedEvents, discordText, fetchArmyList, fetchEvent, listSections } from "./bcp";
 import { bcpAccessToken } from "./bcp-auth";
-import { circuitStandings, eventStatus, factionStandings, trackEvent } from "./bcp-bot";
+import { addToCalendar, circuitStandings, eventStatus, factionStandings, trackEvent } from "./bcp-bot";
 import { circuitPng, factionLeaderCount, factionsPng } from "./circuit-image";
 import { commands } from "./commands";
 import type { Env } from "./events";
@@ -254,6 +254,24 @@ async function track(env: Env, interaction: Interaction, sub: Option, ctx: Execu
   return Response.json({ type: 5, data: { flags: ephemeral } });
 }
 
+async function calendar(env: Env, interaction: Interaction, sub: Option, ctx: ExecutionContext): Promise<Response> {
+  if (!isModerator(interaction)) return reply("Only mods can add events to the calendar.", ephemeral);
+  const [eventId] = bcpEventIds(String(option(sub.options, "link")?.value ?? ""));
+  if (!eventId) return reply("Paste a link like https://www.bestcoastpairings.com/event/abc123.", ephemeral);
+  ctx.waitUntil(
+    addToCalendar(env, fetch, eventId)
+      .then(({ event, discordEventId, existed }) => {
+        const link = `https://discord.com/events/${env.SCD_GUILD_ID}/${discordEventId}`;
+        return existed
+          ? `**${discordText(event.name)}** is already on the calendar: ${link}`
+          : `Added **${discordText(event.name)}** to the calendar: ${link}\nIt's tracked, so pairings will post in <#${env.BCP_CHANNEL_ID}>. Edit the time or location in Discord if BCP's is off.`;
+      })
+      .catch((error) => `Couldn't add that event: ${String(error).slice(0, 200)}`)
+      .then((content) => followUp(interaction, content)),
+  );
+  return Response.json({ type: 5, data: { flags: ephemeral } });
+}
+
 async function profile(env: Env, interaction: Interaction, sub: Option): Promise<Response> {
   const season = String(option(sub.options, "season")?.value ?? circuitSeason(new Date().toISOString()));
   const { results } = await env.DB.prepare(
@@ -392,6 +410,7 @@ export async function handleInteraction(request: Request, env: Env, ctx: Executi
     case "events": return events(env);
     case "event": return event(env, interaction, sub, ctx);
     case "track": return track(env, interaction, sub, ctx);
+    case "calendar": return calendar(env, interaction, sub, ctx);
     case "circuit": return circuit(env, interaction, sub, ctx);
     case "list": return list(env, interaction, sub, ctx);
     case "help": return help();

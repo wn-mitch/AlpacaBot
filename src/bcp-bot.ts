@@ -1,5 +1,6 @@
 import {
   bcpEventIds,
+  bcpEventUrl,
   circuitHeader,
   circuitPoints,
   circuitSeason,
@@ -46,6 +47,37 @@ export async function trackEvent(env: Env, fetcher: typeof fetch, eventId: strin
     .run();
   await refreshRoster(env, fetcher, event.id);
   return event;
+}
+
+// Puts a BCP event on the SCD Discord calendar (with its link, so syncCalendar keeps it)
+// and tracks it. Returns the Discord event id, existing or new.
+export async function addToCalendar(env: Env, fetcher: typeof fetch, eventId: string): Promise<{ event: BcpEvent; discordEventId: string; existed: boolean }> {
+  const event = await trackEvent(env, fetcher, eventId);
+  const headers = { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "Content-Type": "application/json" };
+  const list = await fetcher(`${discordApi}/guilds/${env.SCD_GUILD_ID}/scheduled-events`, { headers });
+  if (!list.ok) throw new Error(`list scheduled events failed with ${list.status}`);
+  const scheduled = await list.json<{ id: string; description?: string | null; entity_metadata?: { location?: string } | null }[]>();
+  const existing = scheduled.find((row) => bcpEventIds(`${row.description ?? ""} ${row.entity_metadata?.location ?? ""}`).includes(event.id));
+  if (existing) return { event, discordEventId: existing.id, existed: true };
+  const start = Date.parse(event.eventDate);
+  if (start <= Date.now()) throw new Error("that event has already started, so Discord won't schedule it");
+  // BCP often leaves the end date blank or equal to the start; assume 3 hours a round.
+  const end = event.endDate && Date.parse(event.endDate) > start ? Date.parse(event.endDate) : start + (Math.max(event.rounds, 3) * 3 + 1) * 3_600_000;
+  const response = await fetcher(`${discordApi}/guilds/${env.SCD_GUILD_ID}/scheduled-events`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      name: event.name.slice(0, 100),
+      privacy_level: 2,
+      entity_type: 3,
+      scheduled_start_time: new Date(start).toISOString(),
+      scheduled_end_time: new Date(end).toISOString(),
+      entity_metadata: { location: (event.location ?? "See BCP").slice(0, 100) },
+      description: `${event.rounds}-round 40k event. Pairings post in <#${env.BCP_CHANNEL_ID}> as rounds publish.\n${bcpEventUrl(event.id)}`,
+    }),
+  });
+  if (!response.ok) throw new Error(`create calendar event failed with ${response.status}: ${(await response.text()).slice(0, 150)}`);
+  return { event, discordEventId: (await response.json<{ id: string }>()).id, existed: false };
 }
 
 async function refreshRoster(env: Env, fetcher: typeof fetch, eventId: string): Promise<void> {

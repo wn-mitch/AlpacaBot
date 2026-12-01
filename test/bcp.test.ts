@@ -519,6 +519,48 @@ describe("/bcp interactions", () => {
     expect(data.choices.map((choice) => choice.value).slice(0, 3)).toEqual(["near", "past", "far"]);
   });
 
+  it("lets mods add a BCP event to the calendar once, tracked", async () => {
+    const { keys, interactionEnv } = await setup();
+    const start = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    const created: { name: string; scheduled_start_time: string; scheduled_end_time: string; description: string; entity_metadata: { location: string } }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/events/NEW1") {
+        // BCP often sets the end date equal to the start.
+        return json({ name: "December RTT", eventDate: start, eventEndDate: start, numberOfRounds: 3, locationName: "Giga-Bites", city: "Marietta" });
+      }
+      if (url.pathname === "/v1/events/NEW1/players") return json({ active: [] });
+      if (url.pathname.endsWith("/scheduled-events") && init?.method === "POST") {
+        created.push(JSON.parse(String(init.body)));
+        return json({ id: "discord-evt" });
+      }
+      if (url.pathname.endsWith("/scheduled-events")) {
+        return json(created.map((row) => ({ id: "discord-evt", description: row.description })));
+      }
+      if (url.pathname.includes("/messages/@original")) return json({ id: "reply" });
+      throw new Error(`unexpected ${url}`);
+    }));
+    const command = (permissions: string) => ({
+      type: 2, token: "t", application_id: "app", channel_id: "general", member: { user: { id: "discord-ken" }, permissions },
+      data: { name: "bcp", options: [{ name: "calendar", options: [{ name: "link", value: "https://www.bestcoastpairings.com/event/NEW1?active_tab=overview" }] }] },
+    });
+    await seedClaim("discord-ken", "ken", "Ken Edwards");
+
+    const refused = await (await send(keys, interactionEnv, command("0"))).json<{ data: { content: string } }>();
+    await send(keys, interactionEnv, command(String(1n << 33n)));
+    await send(keys, interactionEnv, command(String(1n << 33n)));
+    vi.unstubAllGlobals();
+
+    expect(refused.data.content).toContain("Only mods");
+    // The second run finds the first by its BCP link instead of adding a duplicate.
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ name: "December RTT", scheduled_start_time: start, entity_metadata: { location: "Giga-Bites, Marietta" } });
+    expect(created[0].description).toContain("https://www.bestcoastpairings.com/event/NEW1");
+    // 3 rounds at 3 hours plus an hour.
+    expect(Date.parse(created[0].scheduled_end_time) - Date.parse(start)).toBe(10 * 3_600_000);
+    expect(await env.DB.prepare("SELECT name FROM bcp_events WHERE bcp_id = 'NEW1'").first()).toEqual({ name: "December RTT" });
+  });
+
   it("lists every /bcp command privately", async () => {
     const { keys, interactionEnv } = await setup();
     const response = await send(keys, interactionEnv, {

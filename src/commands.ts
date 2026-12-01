@@ -35,6 +35,10 @@ export const commands = [
       },
       { type: 1, name: "events", description: "Upcoming SCD calendar events and who's signed up" },
       {
+        type: 1, name: "calendar", description: "Add a BCP event to the SCD calendar and track it (mods)",
+        options: [{ type: 3, name: "link", description: "BCP event link", required: true }],
+      },
+      {
         type: 1, name: "track", description: "Track a BCP event that isn't on the calendar (mods)",
         options: [{ type: 3, name: "link", description: "BCP event link", required: true }],
       },

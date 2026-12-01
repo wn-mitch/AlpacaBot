@@ -19,6 +19,8 @@ export interface BcpEvent {
   hideLists: boolean;
   rounds: number;
   teamEvent: boolean;
+  endDate: string | null;
+  location: string | null;
 }
 
 export interface BcpEntrant {
@@ -94,6 +96,8 @@ export async function fetchEvent(fetcher: typeof fetch, eventId: string): Promis
     hideLists: raw.hideLists === true,
     rounds: Number(raw.numberOfRounds) || Number(raw.currentRound) || 0,
     teamEvent: raw.teamEvent === true,
+    endDate: typeof raw.eventEndDate === "string" ? raw.eventEndDate : null,
+    location: [raw.locationName, raw.city].filter((part) => typeof part === "string" && part).join(", ") || null,
   };
 }
 
