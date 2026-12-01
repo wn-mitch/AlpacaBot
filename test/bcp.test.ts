@@ -55,10 +55,16 @@ function bcpServer(state: { currentRound: number; ended: boolean; round2Publishe
           userId: p.user.id,
           user: p.user,
           faction: { name: p.faction },
-          subFaction: p === ken ? { name: "Virulent Vectorium" } : null,
+          // BCP's subFaction is the mission pick, not the detachment.
+          subFaction: { name: "Take and Hold" },
+          listId: p === ken ? "KENLIST" : null,
           placing: placed ? [2, 3, 1, 4][index] : null,
         })),
       });
+    }
+    if (url.pathname === "/v1/armylists/KENLIST") {
+      // warhammer.detachment keeps only the first half of the pairing; the list text has both.
+      return json({ warhammer: { detachment: "Virulent Vectorium" }, armyListText: "Plague List\n\nDeath Guard\nVirulent Vectorium and Mortarion's Anvil (3 Detachment Points)\nTake and Hold" });
     }
     if (url.pathname === "/v1/events/EVT1/pairings") {
       const round = url.searchParams.get("round");
@@ -470,6 +476,7 @@ describe("/bcp interactions", () => {
     const { keys, interactionEnv } = await setup();
     await seedClaim("discord-ken", "ken", "Ken Edwards");
     await seedClaim("discord-max", "max", "Max Berlove");
+    await env.DB.prepare("INSERT INTO bcp_auth VALUES ('access', 'bcp-token', ?)").bind(Date.now() + 3_600_000).run();
     const command = {
       type: 2, token: "t", application_id: "app", channel_id: "event-discussion", member: { user: { id: "discord-ken" }, permissions: "0" },
       data: { name: "bcp", options: [{ name: "event", options: [{ name: "event", value: "EVT1" }] }] },
@@ -486,12 +493,12 @@ describe("/bcp interactions", () => {
     const before = await run({ currentRound: 0, ended: false });
     expect(before).toContain("· 4 registered ·");
     // Claimed members only, alphabetical; unclaimed entrants are left out.
-    expect(before).toContain("SCD members:\n\n- Ken Edwards · Death Guard (Virulent Vectorium)\n- Max Berlove · Necrons");
+    expect(before).toContain("SCD members:\n\n- Ken Edwards · Death Guard (Virulent Vectorium and Mortarion's Anvil)\n- Max Berlove · Necrons");
     expect(before).not.toContain("Jack");
 
     const during = await run({ currentRound: 2, ended: false });
     expect(during).toContain("· Round 2 of 3 · 4 players ·");
-    expect(during).toContain("- **Ken Edwards** · 1-0-0 · Death Guard (Virulent Vectorium) · 2/4");
+    expect(during).toContain("- **Ken Edwards** · 1-0-0 · Death Guard (Virulent Vectorium and Mortarion's Anvil) · 2/4");
     // Sorted by BCP placing: Max (1st) before Ken (2nd).
     expect(during.indexOf("Max Berlove")).toBeLessThan(during.indexOf("Ken Edwards"));
   });

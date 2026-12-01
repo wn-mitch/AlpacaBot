@@ -5,6 +5,7 @@ import {
   circuitSeason,
   countedEvents,
   eventStatusMessage,
+  fetchDetachment,
   fetchEntrants,
   fetchEvent,
   fetchRound,
@@ -17,6 +18,7 @@ import {
   type ResultRow,
   type Standing,
 } from "./bcp";
+import { bcpAccessToken } from "./bcp-auth";
 import { circuitPng } from "./circuit-image";
 import { postReport } from "./discord";
 import type { Env } from "./events";
@@ -215,12 +217,19 @@ export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: stri
   const showPlacings = started && !event.hidePlacings;
   const [entrants, members] = await Promise.all([fetchEntrants(fetcher, eventId, showPlacings), claimedIds(env)]);
   const records = started ? recordsFrom(await roundsThrough(fetcher, eventId, event.currentRound)) : new Map();
-  const rows = entrants
-    .filter((entrant) => members.has(entrant.userId))
-    .map((entrant) => ({
+  const playing = entrants.filter((entrant) => members.has(entrant.userId));
+  // Detachments come from members' lists, which need the owner's BCP sign-in.
+  const token = event.hideLists ? null : await bcpAccessToken(env, fetcher).catch(() => null);
+  const detachments = await Promise.all(
+    playing.map((entrant) =>
+      token && entrant.listId ? fetchDetachment(fetcher, token, entrant.listId).catch(() => null) : null,
+    ),
+  );
+  const rows = playing
+    .map((entrant, index) => ({
       name: entrant.name,
       faction: entrant.faction,
-      detachment: entrant.detachment,
+      detachment: detachments[index],
       record: records.get(entrant.userId)?.join("-") ?? null,
       placing: showPlacings ? entrant.placing : null,
     }));

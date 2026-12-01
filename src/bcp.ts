@@ -25,8 +25,6 @@ export interface BcpEntrant {
   userId: string;
   name: string;
   faction: string | null;
-  // BCP's "subfaction", which holds the 40k detachment.
-  detachment: string | null;
   placing: number | null;
   listId: string | null;
 }
@@ -56,7 +54,6 @@ interface RawPlayer {
   listId?: string | null;
   user?: RawUser;
   faction?: string | { name?: string } | null;
-  subFaction?: string | { name?: string } | null;
   placing?: number | null;
 }
 
@@ -114,7 +111,6 @@ export async function fetchEntrants(
       userId: player.userId ?? player.user?.id ?? "",
       name: fullName(player.user),
       faction: factionName(player.faction),
-      detachment: factionName(player.subFaction),
       placing: typeof player.placing === "number" ? player.placing : null,
       listId: player.listId || null,
     }))
@@ -161,6 +157,22 @@ export async function fetchArmyList(fetcher: typeof fetch, token: string, listId
   if (!response.ok) throw new Error(`BCP list ${listId} returned ${response.status}`);
   const list = await response.json<{ armyListText?: string | null }>();
   return list.armyListText?.trim() || null;
+}
+
+// BCP's subFaction holds the mission pick, and warhammer.detachment keeps only the first
+// half of an 11th edition pairing, so the list text's "X and Y (3 Detachment Points)" line wins.
+export function detachmentFrom(text: string | null | undefined, fallback?: string | null): string | null {
+  const line = text?.match(/^\s*(.+?)\s*\(\d+ Detachment Points?\)\s*$/im);
+  return line?.[1] ?? (fallback || null);
+}
+
+export async function fetchDetachment(fetcher: typeof fetch, token: string, listId: string): Promise<string | null> {
+  const response = await fetcher(`${apiOrigin}/v1/armylists/${encodeURIComponent(listId)}`, {
+    headers: { ...apiHeaders, Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) return null;
+  const list = await response.json<{ armyListText?: string | null; warhammer?: { detachment?: string } | null }>();
+  return detachmentFrom(list.armyListText, list.warhammer?.detachment);
 }
 
 export type Records = Map<string, [number, number, number]>;
