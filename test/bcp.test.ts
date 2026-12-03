@@ -1,6 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { circuitPoints, circuitSeason, listSections } from "../src/bcp";
+import { circuitPoints, circuitSeason, factionRecord, listSections } from "../src/bcp";
 import { bcpAccessToken } from "../src/bcp-auth";
 import { circuitStandings, factionStandings, runBcp } from "../src/bcp-bot";
 import { factionsSvg } from "../src/circuit-image";
@@ -103,6 +103,20 @@ describe("circuit scoring", () => {
     expect(circuitPoints(70, 175, 8)).toBe(134.4);
     // 2nd of 4 at a 3-round RTT: (3/4)² × 100
     expect(circuitPoints(2, 4, 3)).toBe(56.3);
+  });
+
+  it("counts a faction's record against other factions only", () => {
+    const side = (userId: string, faction: string, result: "W" | "L" | "D") => ({ userId, name: userId, faction, result });
+    const games = [
+      { table: "1", done: true, a: side("a", "Necrons", "W"), b: side("b", "Orks", "L") },
+      { table: "2", done: true, a: side("c", "Orks", "W"), b: side("d", "necrons", "L") },
+      // A mirror always adds one win and one loss, so it is left out.
+      { table: "3", done: true, a: side("e", "Necrons", "W"), b: side("f", "Necrons", "L") },
+      { table: "4", done: true, a: side("g", "Necrons", "D"), b: side("h", "Tau", "D") },
+      { table: "5", done: false, a: side("i", "Necrons", "W"), b: side("j", "Orks", "L") },
+      { table: "6", done: true, a: side("k", "Necrons", "W"), b: null },
+    ];
+    expect(factionRecord([games], "Necrons")).toEqual([1, 1, 1]);
   });
 
   it("starts a season on July 1, except the first starts with ATC on June 23, 2026", () => {
@@ -507,22 +521,23 @@ describe("/bcp interactions", () => {
     const before = await run({ currentRound: 0, ended: false });
     expect(before).toContain("· 4 registered ·");
     // Claimed members only, alphabetical; unclaimed entrants are left out.
-    expect(before).toContain("SCD members:\n\n- Ken Edwards · Death Guard (Virulent Vectorium and Mortarion's Anvil)\n- Max Berlove · Necrons");
+    expect(before).toContain("SCD members:\n\n- [Ken Edwards](<https://listhammer.info/list/KENLIST>) · Death Guard (Virulent Vectorium and Mortarion's Anvil)\n- Max Berlove · Necrons");
     expect(before).not.toContain("Jack");
 
     const during = await run({ currentRound: 2, ended: false });
     expect(during).toContain("· Round 2 of 3 · 4 players ·");
-    expect(during).toContain("- **Ken Edwards** · 1-0-0 · Death Guard (Virulent Vectorium and Mortarion's Anvil) · 2/4");
+    expect(during).toContain("- **[Ken Edwards](<https://listhammer.info/list/KENLIST>)** · 1-0-0 · Death Guard (Virulent Vectorium and Mortarion's Anvil) · 2/4");
     // Sorted by BCP placing: Max (1st) before Ken (2nd).
     expect(during.indexOf("Max Berlove")).toBeLessThan(during.indexOf("Ken Edwards"));
 
     // A faction lists everyone playing it, claimed or not, with members in bold.
     const angels = await run({ currentRound: 2, ended: false }, "dark angels");
     expect(angels).toContain("· 1 Dark Angels player of 4 ·");
-    expect(angels).toMatch(/^- Jack Murphy · 0-1-0 · Dark Angels · 3\/4$/m);
+    expect(angels).toMatch(/^1\. Jack Murphy · 0-1-0 · Dark Angels · 3\/4$/m);
+    expect(angels).toContain("Dark Angels overall: 0-1-0, **0.0%** win rate (mirror matches excluded).");
     expect(angels).not.toContain("Ken Edwards");
     const guard = await run({ currentRound: 0, ended: false }, "Death Guard");
-    expect(guard).toContain("- **Ken Edwards** · Death Guard");
+    expect(guard).toContain("1. **[Ken Edwards](<https://listhammer.info/list/KENLIST>)** · Virulent Vectorium and Mortarion's Anvil");
   });
 
   it("autocompletes events nearest today first", async () => {

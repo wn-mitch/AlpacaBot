@@ -185,6 +185,19 @@ export async function fetchDetachment(fetcher: typeof fetch, token: string, list
   return detachmentFrom(list.armyListText, list.warhammer?.detachment);
 }
 
+// A faction's W-L-D in finished games against other factions. Mirror matches always
+// split one win and one loss, so they would pull every faction toward 50%; byes are skipped.
+export function factionRecord(rounds: readonly Game[][], faction: string): [number, number, number] {
+  const record: [number, number, number] = [0, 0, 0];
+  const is = (side: Side) => side.faction?.toLowerCase() === faction.toLowerCase();
+  for (const game of rounds.flat()) {
+    if (!game.done || !game.b || is(game.a) === is(game.b)) continue;
+    const result = (is(game.a) ? game.a : game.b).result;
+    if (result) record[["W", "L", "D"].indexOf(result)]++;
+  }
+  return record;
+}
+
 export type Records = Map<string, [number, number, number]>;
 
 export function recordsFrom(rounds: readonly Game[][]): Records {
@@ -298,6 +311,8 @@ export interface EventMember {
   record: string | null;
   placing: number | null;
   member: boolean;
+  // Links the name to the list on Listhammer, which uses BCP's list ids; null when hidden.
+  listId?: string | null;
 }
 
 const eventWins = (row: EventMember) => Number(row.record?.split("-")[0] ?? 0);
@@ -317,13 +332,21 @@ export function eventStatusMessage(
   event: Pick<BcpEvent, "id" | "name" | "eventDate" | "currentRound" | "rounds" | "ended">,
   fieldSize: number,
   rows: readonly EventMember[],
-  faction?: { name: string; total: number },
+  faction?: { name: string; total: number; page: number; pages: number; offset: number; record: [number, number, number] },
 ): string {
   const link = `[BCP](<${bcpEventUrl(event.id)}>)`;
   const started = event.currentRound >= 1 || event.ended;
+  // A faction list repeats the faction on every row, so it shows just the detachment.
   const army = (row: EventMember) =>
-    discordText(row.detachment ? `${row.faction ?? "faction unknown"} (${row.detachment})` : row.faction ?? "faction unknown");
-  const name = (row: EventMember) => (row.member && (started || faction) ? `**${discordText(row.name)}**` : discordText(row.name));
+    discordText(
+      faction && row.detachment
+        ? row.detachment
+        : row.detachment ? `${row.faction ?? "faction unknown"} (${row.detachment})` : row.faction ?? "faction unknown",
+    );
+  const name = (row: EventMember) => {
+    const text = row.listId ? `[${discordText(row.name)}](<https://listhammer.info/list/${row.listId}>)` : discordText(row.name);
+    return row.member && (started || faction) ? `**${text}**` : text;
+  };
   const stage = !started
     ? `starts <t:${Math.floor(Date.parse(event.eventDate) / 1000)}:F>`
     : event.ended ? "Final" : `Round ${event.currentRound} of ${event.rounds}`;
@@ -336,16 +359,22 @@ export function eventStatusMessage(
     return `${header}\n${started ? "No claimed SCD members are playing." : "No claimed SCD members registered yet."}`;
   }
   const sorted = rankEventRows(rows, started);
-  const lines = sorted.map((row) => {
-    if (!started) return `- ${name(row)} · ${army(row)}`;
+  // Faction lists are paged, so they're numbered to keep each player's rank across pages.
+  const bullet = (index: number) => (faction ? `${faction.offset + index + 1}.` : "-");
+  const lines = sorted.map((row, index) => {
+    if (!started) return `${bullet(index)} ${name(row)} · ${army(row)}`;
     const place = row.placing ? ` · ${row.placing}/${fieldSize}` : "";
-    return `- ${name(row)} · ${row.record ?? "0-0-0"} · ${army(row)}${place}`;
+    return `${bullet(index)} ${name(row)} · ${row.record ?? "0-0-0"} · ${army(row)}${place}`;
   });
-  const more = faction && faction.total > rows.length ? ` Top ${rows.length} shown.` : "";
+  const more = faction && faction.pages > 1 ? ` Page ${faction.page + 1} of ${faction.pages}.` : "";
+  const [w, l, d] = faction?.record ?? [0, 0, 0];
+  const winRate = w + l + d
+    ? `\n${discordText(faction!.name)} overall: ${w}-${l}-${d}, **${((100 * (w + d / 2)) / (w + l + d)).toFixed(1)}%** win rate (mirror matches excluded).`
+    : "";
   const note = !started
     ? faction ? `Registered, alphabetical; SCD members in bold.${more}` : "SCD members:"
     : `Records are W-L-D from finished games${sorted.some((row) => row.placing) ? "" : "; BCP isn't showing placings"}.${faction ? ` SCD members in bold.${more}` : ""}`;
-  return chunkMessage(`${header}\n${note}`, lines)[0];
+  return chunkMessage(`${header}${winRate}\n${note}`, lines)[0];
 }
 
 export interface ResultRow {

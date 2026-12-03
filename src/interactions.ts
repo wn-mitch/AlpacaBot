@@ -25,7 +25,7 @@ interface Interaction {
   channel_id?: string;
   member?: { permissions?: string; user?: { id: string } };
   user?: { id: string };
-  data?: { name: string; options?: Option[] };
+  data?: { name: string; options?: Option[]; custom_id?: string };
 }
 
 function hexBytes(hex: string): Uint8Array {
@@ -114,15 +114,48 @@ async function eventAutocomplete(env: Env, sub: Option): Promise<Response> {
   });
 }
 
+// Prev/Next buttons for a paged faction list; the custom_id carries what to redraw.
+const pageButtonPrefix = "bcp-event";
+
+function pageButtons(eventId: string, faction: string, page: number, pages: number) {
+  if (pages <= 1) return [];
+  const button = (label: string, target: number, disabled: boolean) => ({
+    type: 2, style: 2, label, disabled,
+    custom_id: `${pageButtonPrefix}|${eventId}|${target}|${faction}`.slice(0, 100),
+  });
+  return [{ type: 1, components: [button("◀ Prev", page - 1, page === 0), button("Next ▶", page + 1, page >= pages - 1)] }];
+}
+
+async function editOriginal(interaction: Interaction, body: Record<string, unknown>): Promise<void> {
+  const response = await fetch(`${discordApi}/webhooks/${interaction.application_id}/${interaction.token}/messages/@original`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ allowed_mentions: { parse: [] }, ...body }),
+  });
+  if (!response.ok) throw new Error(`edit interaction reply failed with ${response.status}`);
+}
+
+async function showEvent(env: Env, interaction: Interaction, eventId: string, faction: string | undefined, page: number): Promise<void> {
+  try {
+    const status = await eventStatus(env, fetch, eventId, faction, page);
+    await editOriginal(interaction, { content: status.content, components: faction ? pageButtons(eventId, faction, status.page, status.pages) : [] });
+  } catch (error) {
+    await followUp(interaction, `Couldn't read that event from BCP: ${String(error).slice(0, 200)}`);
+  }
+}
+
 async function event(env: Env, interaction: Interaction, sub: Option, ctx: ExecutionContext): Promise<Response> {
   const eventId = String(option(sub.options, "event")?.value ?? "");
   const faction = String(option(sub.options, "faction")?.value ?? "").trim() || undefined;
-  ctx.waitUntil(
-    eventStatus(env, fetch, eventId, faction)
-      .catch((error) => `Couldn't read that event from BCP: ${String(error).slice(0, 200)}`)
-      .then((content) => followUp(interaction, content)),
-  );
+  ctx.waitUntil(showEvent(env, interaction, eventId, faction, 0));
   return Response.json({ type: 5 });
+}
+
+// A Prev/Next click redraws the same message on the requested page.
+function eventPage(env: Env, interaction: Interaction, ctx: ExecutionContext): Response {
+  const [, eventId, page, ...rest] = String(interaction.data?.custom_id).split("|");
+  ctx.waitUntil(showEvent(env, interaction, eventId, rest.join("|"), Number(page) || 0));
+  return Response.json({ type: 6 });
 }
 
 interface ListRow {
@@ -391,6 +424,7 @@ export async function handleInteraction(request: Request, env: Env, ctx: Executi
   }
   const interaction = JSON.parse(body) as Interaction;
   if (interaction.type === 1) return Response.json({ type: 1 });
+  if (interaction.type === 3 && interaction.data?.custom_id?.startsWith(`${pageButtonPrefix}|`)) return eventPage(env, interaction, ctx);
   const sub = interaction.data?.name === "bcp" ? interaction.data.options?.[0] : undefined;
   if (!sub) return reply("Unknown command.", ephemeral);
   if (interaction.type === 4 && sub.name === "claim") return autocomplete(env, sub);

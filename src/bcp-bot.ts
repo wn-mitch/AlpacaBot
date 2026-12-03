@@ -6,6 +6,7 @@ import {
   circuitSeason,
   countedEvents,
   eventStatusMessage,
+  factionRecord,
   rankEventRows,
   fetchDetachment,
   fetchEntrants,
@@ -244,15 +245,23 @@ export async function factionStandings(env: Env, season: string): Promise<[strin
 }
 
 // Live from BCP, so it is current between cron polls.
-// How many of a faction's players /bcp event lists; each needs a list fetch for its detachment.
-const factionRowLimit = 20;
+// How many of a faction's players /bcp event shows per page; each needs a list fetch for its
+// detachment, and 10 lines with list links and long detachment names stay under Discord's 2,000 characters.
+const factionPageSize = 10;
 
-export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: string, faction?: string): Promise<string> {
+export interface EventStatus {
+  content: string;
+  page: number;
+  pages: number;
+}
+
+export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: string, faction?: string, page = 0): Promise<EventStatus> {
   const event = await fetchEvent(fetcher, eventId);
   const started = event.ended || event.currentRound >= 1;
   const showPlacings = started && !event.hidePlacings;
   const [entrants, members] = await Promise.all([fetchEntrants(fetcher, eventId, showPlacings), claimedIds(env)]);
-  const records = started ? recordsFrom(await roundsThrough(fetcher, eventId, event.currentRound)) : new Map();
+  const rounds = started ? await roundsThrough(fetcher, eventId, event.currentRound) : [];
+  const records = recordsFrom(rounds);
   const wanted = faction?.toLowerCase();
   const matching = entrants.filter((entrant) => (wanted ? entrant.faction?.toLowerCase() === wanted : members.has(entrant.userId)));
   const ranked = rankEventRows(
@@ -267,18 +276,23 @@ export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: stri
     })),
     started,
   );
-  const shown = wanted ? ranked.slice(0, factionRowLimit) : ranked;
+  const pages = wanted ? Math.max(1, Math.ceil(ranked.length / factionPageSize)) : 1;
+  const current = Math.min(Math.max(page, 0), pages - 1);
+  const offset = current * factionPageSize;
+  const shown = wanted ? ranked.slice(offset, offset + factionPageSize) : ranked;
   // Detachments come from players' lists, which need the owner's BCP sign-in.
   const token = event.hideLists ? null : await bcpAccessToken(env, fetcher).catch(() => null);
   const rows = await Promise.all(
     shown.map(async ({ entrant, ...row }) => ({
       ...row,
       detachment: token && entrant.listId ? await fetchDetachment(fetcher, token, entrant.listId).catch(() => null) : null,
+      listId: event.hideLists ? null : entrant.listId,
     })),
   );
   // BCP's spelling of the faction, whatever case was typed.
-  const factionInfo = faction ? { name: matching[0]?.faction ?? faction, total: matching.length } : undefined;
-  return eventStatusMessage(event, entrants.length, rows, factionInfo);
+  const name = faction && (matching[0]?.faction ?? faction);
+  const factionInfo = name ? { name, total: matching.length, page: current, pages, offset, record: factionRecord(rounds, name) } : undefined;
+  return { content: eventStatusMessage(event, entrants.length, rows, factionInfo), page: current, pages };
 }
 
 async function finalize(env: Env, fetcher: typeof fetch, event: BcpEvent): Promise<void> {
