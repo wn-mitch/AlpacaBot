@@ -157,6 +157,23 @@ describe("BCP event posts", () => {
     expect(live.posts.map((post) => post.body.content).join("")).toContain("**Whole Hog GT · Round 2**");
   });
 
+  it("posts a round's results once every table has reported", async () => {
+    await seedClaim("discord-ken", "ken", "Ken Edwards");
+    await seedClaim("discord-sam", "sam", "Sam Solo");
+    const server = bcpServer({ currentRound: 1, ended: false });
+
+    await runBcp(syncTime, botEnv, server.fetcher);
+    await runBcp(pollTime, botEnv, server.fetcher);
+
+    const contents = server.posts.map((post) => post.body.content);
+    expect(contents).toHaveLength(2);
+    expect(contents[0]).toContain("**Whole Hog GT · Round 1**");
+    expect(contents[1]).toContain("**Whole Hog GT · Round 1 results**");
+    expect(contents[1]).toContain("Table 2 | **Ken Edwards** (1-0-0, Death Guard) beat Jack Murphy (Dark Angels)");
+    // Sam sits on player2 with no opponent, so the bye is still credited.
+    expect(contents[1]).toContain("Table 3 | **Sam Solo** (1-0-0, Orks) had a bye");
+  });
+
   it("waits until BCP publishes the whole round", async () => {
     const server = bcpServer({ currentRound: 2, ended: false, round2Published: false });
     await seedClaim("discord-ken", "ken", "Ken Edwards");

@@ -377,6 +377,32 @@ export function eventStatusMessage(
   return chunkMessage(`${header}${winRate}\n${note}`, lines)[0];
 }
 
+// After every table in a round reports: each member game's result, with records after the round.
+export function roundResultsMessages(
+  event: Pick<BcpEvent, "id" | "name">,
+  round: number,
+  games: readonly Game[],
+  records: Records,
+  members: ReadonlySet<string>,
+): string[] {
+  const who = (s: Side) => {
+    const name = discordText(s.name);
+    const army = discordText(s.faction ?? "faction unknown");
+    return members.has(s.userId) ? `**${name}** (${records.get(s.userId)?.join("-") ?? "0-0-0"}, ${army})` : `${name} (${army})`;
+  };
+  const lines = games
+    .filter((game) => members.has(game.a.userId) || (game.b && members.has(game.b.userId)))
+    .map((game) => {
+      if (!game.b) return `Table ${discordText(game.table)} | ${who(game.a)} had a bye`;
+      // Lead with the member so each line reads from our side.
+      const [us, them] = members.has(game.a.userId) ? [game.a, game.b] : [game.b, game.a];
+      const verb = us.result === "W" ? "beat" : us.result === "L" ? "lost to" : "drew with";
+      return `Table ${discordText(game.table)} | ${who(us)} ${verb} ${who(them)}`;
+    });
+  const header = `**${discordText(event.name)} · Round ${round} results**\nRecords after the round (W-L-D). [BCP pairings](<${bcpEventUrl(event.id)}?active_tab=pairings>)`;
+  return chunkMessage(header, lines);
+}
+
 export interface ResultRow {
   bcpUserId: string;
   name: string;

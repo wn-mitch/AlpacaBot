@@ -8,6 +8,7 @@ import {
   eventStatusMessage,
   factionRecord,
   rankEventRows,
+  roundResultsMessages,
   fetchDetachment,
   fetchEntrants,
   fetchEvent,
@@ -342,12 +343,25 @@ async function pollEvent(env: Env, fetcher: typeof fetch, row: EventRow): Promis
   // Big events build draft pairings table by table before publishing the round; each
   // table can read as published while the round isn't, so wait for the round flag.
   if (event.pairingsPublished === false) return;
-  const key = `pairings:${event.id}:${event.currentRound}`;
-  if (await env.DB.prepare("SELECT 1 FROM bcp_posts WHERE post_key = ?").bind(key).first()) return;
-  const games = await fetchRound(fetcher, event.id, event.currentRound);
+  const round = event.currentRound;
+  const pairingsKey = `pairings:${event.id}:${round}`;
+  const resultsKey = `results:${event.id}:${round}`;
+  const { results: done } = await env.DB.prepare("SELECT post_key FROM bcp_posts WHERE post_key IN (?, ?)")
+    .bind(pairingsKey, resultsKey)
+    .all<{ post_key: string }>();
+  const posted = new Set(done.map((row) => row.post_key));
+  if (posted.has(resultsKey)) return;
+  const games = await fetchRound(fetcher, event.id, round);
   if (!games) return;
-  const records = recordsFrom(await roundsThrough(fetcher, event.id, event.currentRound - 1));
-  await postOnce(env, fetcher, key, pairingsMessages(event, event.currentRound, games, records, await claimedIds(env)));
+  const earlier = await roundsThrough(fetcher, event.id, round - 1);
+  const members = await claimedIds(env);
+  if (!posted.has(pairingsKey)) {
+    await postOnce(env, fetcher, pairingsKey, pairingsMessages(event, round, games, recordsFrom(earlier), members));
+  }
+  // Results post once every table has reported; the last round is covered by the final results.
+  if (games.every((game) => game.done)) {
+    await postOnce(env, fetcher, resultsKey, roundResultsMessages(event, round, games, recordsFrom([...earlier, games]), members));
+  }
 }
 
 export async function runBcp(scheduledTime: number, env: Env, fetcher: typeof fetch = fetch): Promise<void> {
