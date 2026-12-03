@@ -21,6 +21,8 @@ export interface BcpEvent {
   teamEvent: boolean;
   endDate: string | null;
   location: string | null;
+  // BCP's round-level flag for the current round; null when BCP doesn't report it.
+  pairingsPublished: boolean | null;
 }
 
 export interface BcpEntrant {
@@ -98,6 +100,10 @@ export async function fetchEvent(fetcher: typeof fetch, eventId: string): Promis
     teamEvent: raw.teamEvent === true,
     endDate: typeof raw.eventEndDate === "string" ? raw.eventEndDate : null,
     location: [raw.locationName, raw.city].filter((part) => typeof part === "string" && part).join(", ") || null,
+    pairingsPublished: (() => {
+      const round = (raw.rounds as Record<string, { pairingsPublished?: unknown }> | undefined)?.[String(raw.currentRound)];
+      return typeof round?.pairingsPublished === "boolean" ? round.pairingsPublished : null;
+    })(),
   };
 }
 

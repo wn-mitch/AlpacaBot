@@ -312,6 +312,9 @@ async function pollEvent(env: Env, fetcher: typeof fetch, row: EventRow): Promis
   if (row.status === "upcoming") {
     await env.DB.prepare("UPDATE bcp_events SET status = 'live' WHERE bcp_id = ?").bind(row.bcp_id).run();
   }
+  // Big events build draft pairings table by table before publishing the round; each
+  // table can read as published while the round isn't, so wait for the round flag.
+  if (event.pairingsPublished === false) return;
   const key = `pairings:${event.id}:${event.currentRound}`;
   if (await env.DB.prepare("SELECT 1 FROM bcp_posts WHERE post_key = ?").bind(key).first()) return;
   const games = await fetchRound(fetcher, event.id, event.currentRound);

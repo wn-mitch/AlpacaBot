@@ -31,7 +31,7 @@ const round2 = [
   { table: 2, published: true, isDone: false, player1: jack, player2: sam },
 ];
 
-function bcpServer(state: { currentRound: number; ended: boolean; round2Published?: boolean; teamEvent?: boolean }) {
+function bcpServer(state: { currentRound: number; ended: boolean; round2Published?: boolean; teamEvent?: boolean; roundFlag?: boolean }) {
   const posts: { url: string; body: { content: string }; file?: Blob }[] = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -46,7 +46,8 @@ function bcpServer(state: { currentRound: number; ended: boolean; round2Publishe
       return json({ id: `m${posts.length}` });
     }
     if (url.pathname === "/v1/events/EVT1") {
-      return json({ name: "Whole Hog GT", eventDate: "2026-12-05T14:00:00.000Z", numberOfRounds: 3, ...state, hidePlacings: false });
+      return json({ name: "Whole Hog GT", eventDate: "2026-12-05T14:00:00.000Z", numberOfRounds: 3, ...state, hidePlacings: false,
+        ...(state.roundFlag === undefined ? {} : { rounds: { [state.currentRound]: { pairingsPublished: state.roundFlag } } }) });
     }
     if (url.pathname === "/v1/events/EVT1/players") {
       const placed = url.searchParams.get("placings") === "true";
@@ -128,6 +129,18 @@ describe("BCP event posts", () => {
     // Jack vs Sam has no member, and Sam's bye-side record must not be lost.
     expect(content).not.toContain("Jack Murphy");
     expect(server.posts[0].url).toBe("/api/v10/channels/event-discussion/messages");
+  });
+
+  it("waits for BCP's round-level publish flag, then posts that round", async () => {
+    await seedClaim("discord-ken", "ken", "Ken Edwards");
+    // Every table reads as published, but the round itself is still a draft.
+    const draft = bcpServer({ currentRound: 2, ended: false, roundFlag: false });
+    await runBcp(syncTime, botEnv, draft.fetcher);
+    expect(draft.posts).toHaveLength(0);
+
+    const live = bcpServer({ currentRound: 2, ended: false, roundFlag: true });
+    await runBcp(pollTime, botEnv, live.fetcher);
+    expect(live.posts.map((post) => post.body.content).join("")).toContain("**Whole Hog GT · Round 2**");
   });
 
   it("waits until BCP publishes the whole round", async () => {
