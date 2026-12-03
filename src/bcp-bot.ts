@@ -6,6 +6,7 @@ import {
   circuitSeason,
   countedEvents,
   eventStatusMessage,
+  rankEventRows,
   fetchDetachment,
   fetchEntrants,
   fetchEvent,
@@ -243,29 +244,41 @@ export async function factionStandings(env: Env, season: string): Promise<[strin
 }
 
 // Live from BCP, so it is current between cron polls.
-export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: string): Promise<string> {
+// How many of a faction's players /bcp event lists; each needs a list fetch for its detachment.
+const factionRowLimit = 20;
+
+export async function eventStatus(env: Env, fetcher: typeof fetch, eventId: string, faction?: string): Promise<string> {
   const event = await fetchEvent(fetcher, eventId);
   const started = event.ended || event.currentRound >= 1;
   const showPlacings = started && !event.hidePlacings;
   const [entrants, members] = await Promise.all([fetchEntrants(fetcher, eventId, showPlacings), claimedIds(env)]);
   const records = started ? recordsFrom(await roundsThrough(fetcher, eventId, event.currentRound)) : new Map();
-  const playing = entrants.filter((entrant) => members.has(entrant.userId));
-  // Detachments come from members' lists, which need the owner's BCP sign-in.
-  const token = event.hideLists ? null : await bcpAccessToken(env, fetcher).catch(() => null);
-  const detachments = await Promise.all(
-    playing.map((entrant) =>
-      token && entrant.listId ? fetchDetachment(fetcher, token, entrant.listId).catch(() => null) : null,
-    ),
-  );
-  const rows = playing
-    .map((entrant, index) => ({
+  const wanted = faction?.toLowerCase();
+  const matching = entrants.filter((entrant) => (wanted ? entrant.faction?.toLowerCase() === wanted : members.has(entrant.userId)));
+  const ranked = rankEventRows(
+    matching.map((entrant) => ({
+      entrant,
       name: entrant.name,
       faction: entrant.faction,
-      detachment: detachments[index],
+      detachment: null,
       record: records.get(entrant.userId)?.join("-") ?? null,
       placing: showPlacings ? entrant.placing : null,
-    }));
-  return eventStatusMessage(event, entrants.length, rows);
+      member: members.has(entrant.userId),
+    })),
+    started,
+  );
+  const shown = wanted ? ranked.slice(0, factionRowLimit) : ranked;
+  // Detachments come from players' lists, which need the owner's BCP sign-in.
+  const token = event.hideLists ? null : await bcpAccessToken(env, fetcher).catch(() => null);
+  const rows = await Promise.all(
+    shown.map(async ({ entrant, ...row }) => ({
+      ...row,
+      detachment: token && entrant.listId ? await fetchDetachment(fetcher, token, entrant.listId).catch(() => null) : null,
+    })),
+  );
+  // BCP's spelling of the faction, whatever case was typed.
+  const factionInfo = faction ? { name: matching[0]?.faction ?? faction, total: matching.length } : undefined;
+  return eventStatusMessage(event, entrants.length, rows, factionInfo);
 }
 
 async function finalize(env: Env, fetcher: typeof fetch, event: BcpEvent): Promise<void> {

@@ -494,10 +494,11 @@ describe("/bcp interactions", () => {
       type: 2, token: "t", application_id: "app", channel_id: "event-discussion", member: { user: { id: "discord-ken" }, permissions: "0" },
       data: { name: "bcp", options: [{ name: "event", options: [{ name: "event", value: "EVT1" }] }] },
     };
-    const run = async (state: { currentRound: number; ended: boolean }) => {
+    const run = async (state: { currentRound: number; ended: boolean }, faction?: string) => {
       const server = bcpServer(state);
       vi.stubGlobal("fetch", server.fetcher);
-      const response = await send(keys, interactionEnv, command);
+      const options = [{ name: "event", value: "EVT1" }, ...(faction ? [{ name: "faction", value: faction }] : [])];
+      const response = await send(keys, interactionEnv, { ...command, data: { name: "bcp", options: [{ name: "event", options }] } });
       vi.unstubAllGlobals();
       expect(await response.json()).toEqual({ type: 5 });
       return server.posts.at(-1)!.body.content;
@@ -514,6 +515,14 @@ describe("/bcp interactions", () => {
     expect(during).toContain("- **Ken Edwards** · 1-0-0 · Death Guard (Virulent Vectorium and Mortarion's Anvil) · 2/4");
     // Sorted by BCP placing: Max (1st) before Ken (2nd).
     expect(during.indexOf("Max Berlove")).toBeLessThan(during.indexOf("Ken Edwards"));
+
+    // A faction lists everyone playing it, claimed or not, with members in bold.
+    const angels = await run({ currentRound: 2, ended: false }, "dark angels");
+    expect(angels).toContain("· 1 Dark Angels player of 4 ·");
+    expect(angels).toMatch(/^- Jack Murphy · 0-1-0 · Dark Angels · 3\/4$/m);
+    expect(angels).not.toContain("Ken Edwards");
+    const guard = await run({ currentRound: 0, ended: false }, "Death Guard");
+    expect(guard).toContain("- **Ken Edwards** · Death Guard");
   });
 
   it("autocompletes events nearest today first", async () => {

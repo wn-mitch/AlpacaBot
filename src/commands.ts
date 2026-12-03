@@ -31,7 +31,10 @@ export const commands = [
       },
       {
         type: 1, name: "event", description: "A tracked event's SCD registrants, or live standings once it starts",
-        options: [{ type: 3, name: "event", description: "Event", required: true, autocomplete: true }],
+        options: [
+          { type: 3, name: "event", description: "Event", required: true, autocomplete: true },
+          { type: 3, name: "faction", description: "Show the top players of this faction instead, SCD or not", autocomplete: true },
+        ],
       },
       { type: 1, name: "events", description: "Upcoming SCD calendar events and who's signed up" },
       {

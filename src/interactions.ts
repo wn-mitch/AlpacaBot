@@ -116,8 +116,9 @@ async function eventAutocomplete(env: Env, sub: Option): Promise<Response> {
 
 async function event(env: Env, interaction: Interaction, sub: Option, ctx: ExecutionContext): Promise<Response> {
   const eventId = String(option(sub.options, "event")?.value ?? "");
+  const faction = String(option(sub.options, "faction")?.value ?? "").trim() || undefined;
   ctx.waitUntil(
-    eventStatus(env, fetch, eventId)
+    eventStatus(env, fetch, eventId, faction)
       .catch((error) => `Couldn't read that event from BCP: ${String(error).slice(0, 200)}`)
       .then((content) => followUp(interaction, content)),
   );
@@ -395,7 +396,9 @@ export async function handleInteraction(request: Request, env: Env, ctx: Executi
   if (interaction.type === 4 && sub.name === "claim") return autocomplete(env, sub);
   if (interaction.type === 4 && sub.name === "list") return listAutocomplete(env, sub);
   if (interaction.type === 4 && sub.name === "faction") return factionAutocomplete(env, sub);
-  if (interaction.type === 4 && sub.name === "event") return eventAutocomplete(env, sub);
+  if (interaction.type === 4 && sub.name === "event") {
+    return option(sub.options, "faction")?.focused ? factionAutocomplete(env, sub) : eventAutocomplete(env, sub);
+  }
   if (interaction.type !== 2) return new Response(null, { status: 400 });
   if (!claimFree.has(sub.name)) {
     const claimed = await env.DB.prepare("SELECT 1 FROM bcp_claims WHERE discord_user_id = ?").bind(userId(interaction)).first();
