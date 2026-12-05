@@ -340,10 +340,16 @@ async function pollEvent(env: Env, fetcher: typeof fetch, row: EventRow): Promis
   if (row.status === "upcoming") {
     await env.DB.prepare("UPDATE bcp_events SET status = 'live' WHERE bcp_id = ?").bind(row.bcp_id).run();
   }
+  // BCP opens the next round minutes after the last table reports, so the previous
+  // round's results are still checked alongside the newest round.
+  const recent = event.startedRounds.slice(-2);
+  for (const round of recent) await pollRound(env, fetcher, event, round, round === recent.at(-1));
+}
+
+async function pollRound(env: Env, fetcher: typeof fetch, event: BcpEvent, round: number, latest: boolean): Promise<void> {
   // Big events build draft pairings table by table before publishing the round; each
   // table can read as published while the round isn't, so wait for the round flag.
-  if (event.pairingsPublished === false) return;
-  const round = event.currentRound;
+  if (event.draftRounds.includes(round)) return;
   const pairingsKey = `pairings:${event.id}:${round}`;
   const resultsKey = `results:${event.id}:${round}`;
   const { results: done } = await env.DB.prepare("SELECT post_key FROM bcp_posts WHERE post_key IN (?, ?)")
@@ -353,14 +359,15 @@ async function pollEvent(env: Env, fetcher: typeof fetch, row: EventRow): Promis
   if (posted.has(resultsKey)) return;
   const games = await fetchRound(fetcher, event.id, round);
   if (!games) return;
-  const earlier = await roundsThrough(fetcher, event.id, round - 1);
+  // Records count Swiss and pod rounds; a shadow round is a playoff and leaves them alone.
+  const earlier = await roundsThrough(fetcher, event.id, Math.ceil(round) - 1);
+  const shadow = !Number.isInteger(round);
   const members = await claimedIds(env);
-  if (!posted.has(pairingsKey)) {
+  if (latest && !posted.has(pairingsKey)) {
     await postOnce(env, fetcher, pairingsKey, pairingsMessages(event, round, games, recordsFrom(earlier), members));
   }
-  // Results post once every table has reported; the last round is covered by the final results.
   if (games.every((game) => game.done)) {
-    await postOnce(env, fetcher, resultsKey, roundResultsMessages(event, round, games, recordsFrom([...earlier, games]), members));
+    await postOnce(env, fetcher, resultsKey, roundResultsMessages(event, round, games, recordsFrom(shadow ? earlier : [...earlier, games]), members));
   }
 }
 

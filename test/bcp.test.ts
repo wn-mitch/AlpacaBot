@@ -31,7 +31,7 @@ const round2 = [
   { table: 2, published: true, isDone: false, player1: jack, player2: sam },
 ];
 
-function bcpServer(state: { currentRound: number; ended: boolean; round2Published?: boolean; teamEvent?: boolean; roundFlag?: boolean }) {
+function bcpServer(state: { currentRound: number; ended: boolean; round2Published?: boolean; teamEvent?: boolean; roundFlag?: boolean; pods?: boolean; shadow?: boolean }) {
   const posts: { url: string; body: { content: string }; file?: Blob }[] = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -47,7 +47,9 @@ function bcpServer(state: { currentRound: number; ended: boolean; round2Publishe
     }
     if (url.pathname === "/v1/events/EVT1") {
       return json({ name: "Whole Hog GT", eventDate: "2026-12-05T14:00:00.000Z", numberOfRounds: 3, ...state, hidePlacings: false,
-        ...(state.roundFlag === undefined ? {} : { rounds: { [state.currentRound]: { pairingsPublished: state.roundFlag } } }) });
+        ...(state.roundFlag === undefined ? {} : { rounds: { [state.currentRound]: { pairingsPublished: state.roundFlag } } }),
+        // GW Worlds events list their rounds, shadow rounds included, under phases.
+        ...(state.shadow ? { phases: [{ rounds: [1, 2, 2.5, 3].map((round) => ({ round, ...(round <= 2.5 ? { created_at: "2026-12-05T14:00:00Z" } : {}) })) }] } : {}) });
     }
     if (url.pathname === "/v1/events/EVT1/players") {
       const placed = url.searchParams.get("placings") === "true";
@@ -70,7 +72,8 @@ function bcpServer(state: { currentRound: number; ended: boolean; round2Publishe
     if (url.pathname === "/v1/events/EVT1/pairings") {
       const round = url.searchParams.get("round");
       if (round === "1") return json({ active: round1 });
-      if (round === "2") return json({ active: round2.map((p) => ({ ...p, published: state.round2Published !== false })) });
+      if (round === "2") return json({ active: round2.map((p) => ({ ...p, published: state.round2Published !== false, ...(state.pods ? { podNum: p.table } : {}) })) });
+      if (round === "2.5") return json({ active: [{ table: 1, published: true, isDone: false, shadowRound: true, player1: jack, player2: max }] });
     }
     throw new Error(`unexpected request ${url}`);
   });
@@ -136,9 +139,9 @@ describe("BCP event posts", () => {
     await runBcp(syncTime, botEnv, server.fetcher);
     await runBcp(pollTime, botEnv, server.fetcher);
 
-    expect(server.posts).toHaveLength(1);
-    const { content } = server.posts[0].body;
-    expect(content).toContain("**Whole Hog GT · Round 2**");
+    // Round 1 finished without a results post, so it still goes out once round 2 opens.
+    expect(server.posts.map((post) => post.body.content.split("\n")[0])).toEqual(["**Whole Hog GT · Round 1 results**", "**Whole Hog GT · Round 2**"]);
+    const { content } = server.posts[1].body;
     expect(content).toContain("Table 1 | **Ken Edwards** (1-0-0, Death Guard) vs Max Berlove (1-0-0, Necrons)");
     // Jack vs Sam has no member, and Sam's bye-side record must not be lost.
     expect(content).not.toContain("Jack Murphy");
@@ -150,11 +153,29 @@ describe("BCP event posts", () => {
     // Every table reads as published, but the round itself is still a draft.
     const draft = bcpServer({ currentRound: 2, ended: false, roundFlag: false });
     await runBcp(syncTime, botEnv, draft.fetcher);
-    expect(draft.posts).toHaveLength(0);
+    expect(draft.posts.map((post) => post.body.content).join("")).not.toContain("· Round 2**");
 
     const live = bcpServer({ currentRound: 2, ended: false, roundFlag: true });
     await runBcp(pollTime, botEnv, live.fetcher);
     expect(live.posts.map((post) => post.body.content).join("")).toContain("**Whole Hog GT · Round 2**");
+  });
+
+  it("posts every Championship table and shadow round, not just members' tables", async () => {
+    await seedClaim("discord-ken", "ken", "Ken Edwards");
+    // Pod 1 is the Championship: Ken (a member) and Max sit in pod 1, Jack and Sam in pod 2.
+    const pods = bcpServer({ currentRound: 2, ended: false, pods: true });
+    await runBcp(syncTime, botEnv, pods.fetcher);
+    const round2 = pods.posts.map((post) => post.body.content).find((content) => content.startsWith("**Whole Hog GT · Round 2**"));
+    expect(round2).toContain("__Championship__\nTable 1 | **Ken Edwards** (1-0-0, Death Guard) vs Max Berlove (1-0-0, Necrons)");
+    expect(round2).not.toContain("Jack Murphy");
+
+    // A shadow round (2.5) opens after round 2; it posts as the newest round, every table included.
+    const shadow = bcpServer({ currentRound: 2, ended: false, shadow: true });
+    await runBcp(pollTime, botEnv, shadow.fetcher);
+    expect(shadow.posts.map((post) => post.body.content)).toEqual([
+      expect.stringContaining("**Whole Hog GT · Shadow round**\nEntering records (W-L-D)."),
+    ]);
+    expect(shadow.posts[0].body.content).toContain("__Championship__\nTable 1 | Jack Murphy (0-1-0, Dark Angels) vs Max Berlove (1-0-0, Necrons)");
   });
 
   it("posts a round's results once every table has reported", async () => {
@@ -180,7 +201,7 @@ describe("BCP event posts", () => {
 
     await runBcp(syncTime, botEnv, server.fetcher);
 
-    expect(server.posts).toHaveLength(0);
+    expect(server.posts.map((post) => post.body.content).join("")).not.toContain("· Round 2**");
   });
 
   it("posts final results and circuit standings, counting only the best four events", async () => {

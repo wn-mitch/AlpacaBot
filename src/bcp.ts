@@ -21,8 +21,10 @@ export interface BcpEvent {
   teamEvent: boolean;
   endDate: string | null;
   location: string | null;
-  // BCP's round-level flag for the current round; null when BCP doesn't report it.
-  pairingsPublished: boolean | null;
+  // Rounds BCP has opened, in play order. GW Worlds events add shadow rounds such as 4.5.
+  startedRounds: number[];
+  // Rounds whose round-level publish flag is still false.
+  draftRounds: number[];
 }
 
 export interface BcpEntrant {
@@ -38,6 +40,8 @@ export interface Game {
   a: Side;
   b: Side | null;
   done: boolean;
+  // A Championship pod (pod 1) or shadow round table at a GW Worlds event, posted for everyone.
+  championship: boolean;
 }
 
 interface Side {
@@ -65,6 +69,8 @@ interface RawPairing {
   table?: string | number;
   published?: boolean;
   isDone?: boolean;
+  podNum?: number | null;
+  shadowRound?: boolean;
   player1?: RawPlayer | null;
   player2?: RawPlayer | null;
   player1Game?: { result?: number | null } | null;
@@ -100,12 +106,21 @@ export async function fetchEvent(fetcher: typeof fetch, eventId: string): Promis
     teamEvent: raw.teamEvent === true,
     endDate: typeof raw.eventEndDate === "string" ? raw.eventEndDate : null,
     location: [raw.locationName, raw.city].filter((part) => typeof part === "string" && part).join(", ") || null,
-    pairingsPublished: (() => {
-      const round = (raw.rounds as Record<string, { pairingsPublished?: unknown }> | undefined)?.[String(raw.currentRound)];
-      return typeof round?.pairingsPublished === "boolean" ? round.pairingsPublished : null;
-    })(),
+    startedRounds: startedRounds(raw),
+    draftRounds: Object.entries((raw.rounds ?? {}) as Record<string, { pairingsPublished?: unknown }>)
+      .filter(([, round]) => round.pairingsPublished === false)
+      .map(([round]) => Number(round)),
   };
 }
+
+function startedRounds(raw: Record<string, unknown>): number[] {
+  const phases = raw.phases as { rounds?: { round?: number; created_at?: string }[] }[] | undefined;
+  const opened = (phases ?? []).flatMap((phase) => phase.rounds ?? []).filter((round) => round.created_at).map((round) => Number(round.round));
+  if (opened.length) return opened.sort((a, b) => a - b);
+  return Array.from({ length: Number(raw.currentRound) || 0 }, (_, index) => index + 1);
+}
+
+export const roundLabel = (round: number) => (Number.isInteger(round) ? `Round ${round}` : "Shadow round");
 
 export async function fetchEntrants(
   fetcher: typeof fetch,
@@ -154,7 +169,8 @@ export async function fetchRound(
     const second = side(pairing.player2, pairing.player2Game, done);
     const a = first ?? second;
     if (!a) continue;
-    games.push({ table: String(pairing.table ?? ""), a, b: first ? second : null, done });
+    const championship = pairing.podNum === 1 || pairing.shadowRound === true;
+    games.push({ table: String(pairing.table ?? ""), a, b: first ? second : null, done, championship });
   }
   return games.sort((left, right) => Number(left.table) - Number(right.table) || left.table.localeCompare(right.table));
 }
@@ -285,6 +301,17 @@ export function listSections(text: string, limit = 2_000): string[] {
   return blocks.map((block) => `\`\`\`\n${block}\n\`\`\``);
 }
 
+// SCD members' tables first, then every Championship table, which posts whether or not
+// a member is in it.
+function featuredLines(games: readonly Game[], members: ReadonlySet<string>, line: (game: Game) => string): string[] {
+  const ours = games.filter((game) => !game.championship && (members.has(game.a.userId) || (game.b && members.has(game.b.userId))));
+  const championship = games.filter((game) => game.championship);
+  return [
+    ...ours.map(line),
+    ...(championship.length ? [...(ours.length ? [""] : []), "__Championship__", ...championship.map(line)] : []),
+  ];
+}
+
 export function pairingsMessages(
   event: Pick<BcpEvent, "id" | "name">,
   round: number,
@@ -297,10 +324,9 @@ export function pairingsMessages(
     const record = records.get(s.userId)?.join("-") ?? "0-0-0";
     return `${members.has(s.userId) ? `**${name}**` : name} (${record}, ${discordText(s.faction ?? "faction unknown")})`;
   };
-  const lines = games
-    .filter((game) => members.has(game.a.userId) || (game.b && members.has(game.b.userId)))
-    .map((game) => `Table ${discordText(game.table)} | ${describe(game.a)} ${game.b ? `vs ${describe(game.b)}` : "has a bye"}`);
-  const header = `**${discordText(event.name)} · Round ${round}**\nEntering records (W-L-D). [BCP pairings](<${bcpEventUrl(event.id)}?active_tab=pairings>)`;
+  const lines = featuredLines(games, members, (game) =>
+    `Table ${discordText(game.table)} | ${describe(game.a)} ${game.b ? `vs ${describe(game.b)}` : "has a bye"}`);
+  const header = `**${discordText(event.name)} · ${roundLabel(round)}**\nEntering records (W-L-D). [BCP pairings](<${bcpEventUrl(event.id)}?active_tab=pairings>)`;
   return chunkMessage(header, lines);
 }
 
@@ -385,21 +411,21 @@ export function roundResultsMessages(
   records: Records,
   members: ReadonlySet<string>,
 ): string[] {
-  const who = (s: Side) => {
+  const who = (s: Side, record: boolean) => {
     const name = discordText(s.name);
     const army = discordText(s.faction ?? "faction unknown");
-    return members.has(s.userId) ? `**${name}** (${records.get(s.userId)?.join("-") ?? "0-0-0"}, ${army})` : `${name} (${army})`;
+    const shown = members.has(s.userId) ? `**${name}**` : name;
+    return record ? `${shown} (${records.get(s.userId)?.join("-") ?? "0-0-0"}, ${army})` : `${shown} (${army})`;
   };
-  const lines = games
-    .filter((game) => members.has(game.a.userId) || (game.b && members.has(game.b.userId)))
-    .map((game) => {
-      if (!game.b) return `Table ${discordText(game.table)} | ${who(game.a)} had a bye`;
-      // Lead with the member so each line reads from our side.
-      const [us, them] = members.has(game.a.userId) ? [game.a, game.b] : [game.b, game.a];
-      const verb = us.result === "W" ? "beat" : us.result === "L" ? "lost to" : "drew with";
-      return `Table ${discordText(game.table)} | ${who(us)} ${verb} ${who(them)}`;
-    });
-  const header = `**${discordText(event.name)} · Round ${round} results**\nRecords after the round (W-L-D). [BCP pairings](<${bcpEventUrl(event.id)}?active_tab=pairings>)`;
+  const lines = featuredLines(games, members, (game) => {
+    if (!game.b) return `Table ${discordText(game.table)} | ${who(game.a, true)} had a bye`;
+    // Member tables read from our side; Championship tables lead with the winner.
+    const lead = game.championship ? game.b.result === "W" : !members.has(game.a.userId);
+    const [us, them] = lead ? [game.b, game.a] : [game.a, game.b];
+    const verb = us.result === "W" ? "beat" : us.result === "L" ? "lost to" : "drew with";
+    return `Table ${discordText(game.table)} | ${who(us, true)} ${verb} ${who(them, game.championship || members.has(them.userId))}`;
+  });
+  const header = `**${discordText(event.name)} · ${roundLabel(round)} results**\nRecords after the round (W-L-D). [BCP pairings](<${bcpEventUrl(event.id)}?active_tab=pairings>)`;
   return chunkMessage(header, lines);
 }
 
